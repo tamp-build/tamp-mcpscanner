@@ -32,8 +32,20 @@ public abstract class McpScanSettingsBase
     /// </summary>
     public string? CustomRulesPath { get; set; }
 
-    /// <summary>Endpoint for the LLM analyzer (<c>--endpoint-url</c>), e.g. a local Ollama URL. Keeps behavioural analysis on-prem.</summary>
+    /// <summary>
+    /// Base URL for the LLM analyzer, e.g. a local Ollama URL, which keeps behavioural
+    /// analysis on-prem. mcp-scanner has no flag for it: it is passed through the
+    /// <c>MCP_SCANNER_LLM_BASE_URL</c> environment variable (<see cref="LlmBaseUrlEnvironmentVariable"/>).
+    /// The scanner still requires <see cref="LlmApiKey"/> for a local model; any value works.
+    /// </summary>
     public string? LlmEndpointUrl { get; set; }
+
+    /// <summary>
+    /// The Cisco AI Defense endpoint for the <see cref="McpAnalyzer.Api"/> analyzer
+    /// (<c>--endpoint-url</c>), for a region other than the scanner's default.
+    /// Not the LLM's endpoint; that is <see cref="LlmEndpointUrl"/>.
+    /// </summary>
+    public string? ApiEndpointUrl { get; set; }
 
     /// <summary>
     /// Key for the LLM analyzer. Only needed when <see cref="McpAnalyzer.Llm"/> is enabled.
@@ -66,6 +78,9 @@ public abstract class McpScanSettingsBase
     /// <summary>The environment variable mcp-scanner reads the LLM provider key from.</summary>
     public const string LlmApiKeyEnvironmentVariable = "MCP_SCANNER_LLM_API_KEY";
 
+    /// <summary>The environment variable mcp-scanner reads the LLM analyzer's base URL from.</summary>
+    public const string LlmBaseUrlEnvironmentVariable = "MCP_SCANNER_LLM_BASE_URL";
+
     /// <summary>The subcommand verb (e.g. "remote", "static") and its mode-specific arguments.</summary>
     protected abstract IEnumerable<string> BuildSubcommandArguments();
 
@@ -91,8 +106,10 @@ public abstract class McpScanSettingsBase
     /// </summary>
     internal CommandPlan BuildPlan(string? resolvedRulesPath, string outputFile)
     {
+        // mcp-scanner defines these options on its top-level parser, so they must come
+        // BEFORE the subcommand: after it, argparse rejects them as unrecognized and the
+        // scanner exits 2 (#9). The subcommand and its own arguments go last.
         var args = new List<string>();
-        args.AddRange(BuildSubcommandArguments());
 
         if (Analyzers.Count > 0)
         {
@@ -112,10 +129,10 @@ public abstract class McpScanSettingsBase
             args.Add(resolvedRulesPath);
         }
 
-        if (!string.IsNullOrEmpty(LlmEndpointUrl))
+        if (!string.IsNullOrEmpty(ApiEndpointUrl))
         {
             args.Add("--endpoint-url");
-            args.Add(LlmEndpointUrl);
+            args.Add(ApiEndpointUrl);
         }
 
         // Keys go through the environment, not argv (#6): argv is readable by every
@@ -126,12 +143,24 @@ public abstract class McpScanSettingsBase
         if (LlmApiKey is not null) environment[LlmApiKeyEnvironmentVariable] = LlmApiKey.Reveal();
         if (ApiKey is not null) environment[ApiKeyEnvironmentVariable] = ApiKey.Reveal();
 
+        // The LLM base URL has no flag; --endpoint-url is the Cisco AI Defense endpoint (#8).
+        if (!string.IsNullOrEmpty(LlmEndpointUrl)) environment[LlmBaseUrlEnvironmentVariable] = LlmEndpointUrl;
+
+        // Raw JSON, because some modes (static) never write --output and print the
+        // results to stdout instead, which McpScanSource falls back to reading.
+        args.Add("--format");
+        args.Add("raw");
         args.Add("--output");
         args.Add(outputFile);
 
+        args.AddRange(BuildSubcommandArguments());
+
         // Any analyzer that reaches a model or vendor service makes this a
-        // side-effectful (egressing) command; the offline default stays Safe.
-        var egresses = Analyzers.Any(a => !a.IsOffline()) || ApiKey is not null || LlmApiKey is not null;
+        // side-effectful (egressing) command; the offline default stays Safe. An
+        // empty list omits --analyzers, and the scanner's own default (api,yara,llm)
+        // egresses.
+        var egresses = Analyzers.Count == 0
+            || Analyzers.Any(a => !a.IsOffline()) || ApiKey is not null || LlmApiKey is not null;
 
         return new CommandPlan
         {

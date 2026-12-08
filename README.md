@@ -67,11 +67,17 @@ around. Everything else is opt-in:
 ```csharp
 s.Analyzers.Add(McpAnalyzer.Llm);
 s.LlmEndpointUrl = "http://localhost:11434";   // point the LLM analyzer at local Ollama → stays on-prem
+s.LlmApiKey = new Secret("ollama", "unused");  // mcp-scanner requires a key even for a local model; any value works
 ```
 
 - `McpAnalyzer.Llm` — behavioural/source analysis via an LLM; on-prem if pointed
-  at a local endpoint.
+  at a local endpoint. `LlmEndpointUrl` reaches the scanner as the
+  `MCP_SCANNER_LLM_BASE_URL` environment variable; it has no command-line flag.
 - `McpAnalyzer.Api` — Cisco AI Defense; needs a vendor key and **egresses**.
+  `ApiEndpointUrl` (`--endpoint-url`) selects a non-default Cisco region.
+
+Leaving `Analyzers` empty means the scanner's own default, `api,yara,llm`, which
+egresses; the plan is marked `SideEffectful` accordingly.
 
 Enabling any analyzer that reaches a model or vendor service marks the command
 `SideEffectful`; the offline default stays `Safe`.
