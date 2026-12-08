@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08 - scans work against the real mcp-scanner; keys off the command line
+
 ### Security
 
 - **`ApiKey` and `LlmApiKey` are no longer on the scanner's command line** ([#6](https://github.com/tamp-build/tamp-mcpscanner/issues/6)). They were passed as `--api-key` / `--llm-api-key`, so while a scan ran any process on the machine could read them from the process table (`ps`, `/proc/<pid>/cmdline`, Task Manager), even though Tamp's own logs redacted them. They now go through the `MCP_SCANNER_API_KEY` and `MCP_SCANNER_LLM_API_KEY` environment variables. `mcp-scanner`'s flags only copy into those same variables before it reads them, so the scan behaves the same. Both stay registered as secrets, so the environment echo in dry-run output is redacted. If `EnvironmentVariables` also sets either variable, the typed key wins.
