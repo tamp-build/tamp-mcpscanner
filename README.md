@@ -67,14 +67,53 @@ around. Everything else is opt-in:
 ```csharp
 s.Analyzers.Add(McpAnalyzer.Llm);
 s.LlmEndpointUrl = "http://localhost:11434";   // point the LLM analyzer at local Ollama → stays on-prem
+s.LlmApiKey = new Secret("ollama", "unused");  // mcp-scanner requires a key even for a local model; any value works
 ```
 
 - `McpAnalyzer.Llm` — behavioural/source analysis via an LLM; on-prem if pointed
-  at a local endpoint.
+  at a local endpoint. `LlmEndpointUrl` reaches the scanner as the
+  `MCP_SCANNER_LLM_BASE_URL` environment variable; it has no command-line flag.
 - `McpAnalyzer.Api` — Cisco AI Defense; needs a vendor key and **egresses**.
+  `ApiEndpointUrl` (`--endpoint-url`) selects a non-default Cisco region.
+
+Leaving `Analyzers` empty means the scanner's own default, `api,yara,llm`, which
+egresses; the plan is marked `SideEffectful` accordingly.
 
 Enabling any analyzer that reaches a model or vendor service marks the command
 `SideEffectful`; the offline default stays `Safe`.
+
+## Credentials
+
+Every credential setting is a typed `Secret`, registered for redaction, so Tamp's
+logs and dry-run output never show its value. How each one reaches the scanner
+differs, because `mcp-scanner` only accepts some of them outside the command line:
+
+| Setting | Reaches mcp-scanner as | In the OS process table? |
+|---|---|---|
+| `ApiKey` | `MCP_SCANNER_API_KEY` environment variable | no |
+| `LlmApiKey` | `MCP_SCANNER_LLM_API_KEY` environment variable | no |
+| `BearerToken` | `--bearer-token` argument | **yes**, while the scan runs |
+| `AddHeader(name, Secret)` | `--header "name: value"` argument | **yes**, while the scan runs |
+| `Headers` / `AddHeader(name, string)` | `--header` argument | yes, and **not redacted** anywhere |
+
+Command-line arguments are readable by any process on the machine (`ps`,
+`/proc/<pid>/cmdline`, Task Manager), which matters on a shared CI runner.
+`mcp-scanner` has no environment or stdin form for a bearer token or a header,
+so for those two **use a short-lived, narrowly scoped token** minted for the scan.
+
+```csharp
+var source = McpScanner.ScanRemote(s =>
+{
+    s.ServerUrl = "https://localhost:5000/mcp";
+    s.AddHeader("Authorization", new Secret("ingress", $"Bearer {ingressToken}"))
+     .AddHeader("X-Tenant", "acme");                 // plain string: non-sensitive values only
+});
+```
+
+Keep credentials out of `EnvironmentVariables` and the plain `Headers` list: those
+values are passed as given and never redacted. If `EnvironmentVariables` also sets
+`MCP_SCANNER_API_KEY` or `MCP_SCANNER_LLM_API_KEY`, the typed `ApiKey` /
+`LlmApiKey` wins.
 
 ## False positives — important
 

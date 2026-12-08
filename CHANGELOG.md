@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Security
+
+- **`ApiKey` and `LlmApiKey` are no longer on the scanner's command line** ([#6](https://github.com/tamp-build/tamp-mcpscanner/issues/6)). They were passed as `--api-key` / `--llm-api-key`, so while a scan ran any process on the machine could read them from the process table (`ps`, `/proc/<pid>/cmdline`, Task Manager), even though Tamp's own logs redacted them. They now go through the `MCP_SCANNER_API_KEY` and `MCP_SCANNER_LLM_API_KEY` environment variables. `mcp-scanner`'s flags only copy into those same variables before it reads them, so the scan behaves the same. Both stay registered as secrets, so the environment echo in dry-run output is redacted. If `EnvironmentVariables` also sets either variable, the typed key wins.
+
+### Fixed
+
+- **Every scan failed against the real `mcp-scanner`** ([#9](https://github.com/tamp-build/tamp-mcpscanner/issues/9)). The command line put `--analyzers`, `--severity-filter`, `--rules-path`, `--endpoint-url` and `--output` after the subcommand, but `mcp-scanner` defines them on its top-level parser, so it rejected them (`error: unrecognized arguments`, exit 2) and `McpScanSource` threw. They now come before the subcommand. The unit tests used canned JSON and never ran the real CLI; `RealScannerTests` now do, and CI installs a pinned `mcp-scanner` (4.8.8) on the Ubuntu leg so they can't silently skip there.
+- **Output is requested as raw JSON** (`--format raw`). In `static` mode the scanner never writes `--output` and prints to stdout instead, which is only parseable in raw format.
+- **`LlmEndpointUrl` now actually points the LLM analyzer at the URL** ([#8](https://github.com/tamp-build/tamp-mcpscanner/issues/8)). It was passed as `--endpoint-url`, which is the *Cisco AI Defense* endpoint, so the README's local-Ollama example sent behavioural analysis to the default provider instead. It now reaches the scanner as `MCP_SCANNER_LLM_BASE_URL`, the only way the scanner accepts it.
+- **An empty `Analyzers` list is marked as egressing.** It omits `--analyzers`, and the scanner then runs its own default, `api,yara,llm`; the plan said `Safe`.
+
+### Added
+
+- **`ApiEndpointUrl`** for the Cisco AI Defense endpoint (`--endpoint-url`), and the `LlmBaseUrlEnvironmentVariable` constant.
+- **`McpRemoteScanSettings.AddHeader(string name, Secret value)`** for a header that carries a credential (`Authorization`, `X-API-Key`, …). The value is registered for redaction. The plain `Headers` list is never redacted, so it is only for non-sensitive values. `AddHeader(string name, string value)` adds a plain header the same way, and both overloads return the settings so calls chain. `SecretHeaders` lists the secret ones.
+
+### Changed
+
+- **`BearerToken` and secret headers are documented as visible in the process table.** `mcp-scanner` takes them only as `--bearer-token` and `--header` arguments, with no environment or stdin form, so they stay on the command line. The XML docs and README now say so and recommend a short-lived, narrowly scoped token.
+
 ## [0.2.0] - 2026-11-20 - .NET 11 in, .NET 8 and .NET 9 out
 
 ### Changed

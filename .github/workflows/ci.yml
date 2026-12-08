@@ -57,6 +57,17 @@ jobs:
           restore-keys: |
             nuget-${{ runner.os }}-
 
+      # The real scanner, on one leg, so RealScannerTests run instead of skipping.
+      # Every other test uses canned JSON; without this, a command line the scanner
+      # rejects outright passes CI (#9). Pinned: bump deliberately.
+      - name: Install mcp-scanner (pinned)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          pipx install cisco-ai-mcp-scanner==4.8.8
+          echo "MCP_SCANNER_EXE=$(command -v mcp-scanner)" >> "$GITHUB_ENV"
+          echo "MCP_SCANNER_REQUIRED=1" >> "$GITHUB_ENV"
+
       - name: Restore
         run: dotnet restore Tamp.McpScanner.slnx
 

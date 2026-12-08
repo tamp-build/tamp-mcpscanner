@@ -32,20 +32,54 @@ public abstract class McpScanSettingsBase
     /// </summary>
     public string? CustomRulesPath { get; set; }
 
-    /// <summary>Endpoint for the LLM analyzer (<c>--endpoint-url</c>), e.g. a local Ollama URL. Keeps behavioural analysis on-prem.</summary>
+    /// <summary>
+    /// Base URL for the LLM analyzer, e.g. a local Ollama URL, which keeps behavioural
+    /// analysis on-prem. mcp-scanner has no flag for it: it is passed through the
+    /// <c>MCP_SCANNER_LLM_BASE_URL</c> environment variable (<see cref="LlmBaseUrlEnvironmentVariable"/>).
+    /// The scanner still requires <see cref="LlmApiKey"/> for a local model; any value works.
+    /// </summary>
     public string? LlmEndpointUrl { get; set; }
 
-    /// <summary>Key for the LLM analyzer (<c>--llm-api-key</c>). Only needed when <see cref="McpAnalyzer.Llm"/> is enabled.</summary>
+    /// <summary>
+    /// The Cisco AI Defense endpoint for the <see cref="McpAnalyzer.Api"/> analyzer
+    /// (<c>--endpoint-url</c>), for a region other than the scanner's default.
+    /// Not the LLM's endpoint; that is <see cref="LlmEndpointUrl"/>.
+    /// </summary>
+    public string? ApiEndpointUrl { get; set; }
+
+    /// <summary>
+    /// Key for the LLM analyzer. Only needed when <see cref="McpAnalyzer.Llm"/> is enabled.
+    /// Passed to the scanner through the <c>MCP_SCANNER_LLM_API_KEY</c> environment
+    /// variable, never on the command line, so it stays out of the OS process table.
+    /// </summary>
     public Secret? LlmApiKey { get; set; }
 
-    /// <summary>Key for the Cisco AI Defense <see cref="McpAnalyzer.Api"/> analyzer (<c>--api-key</c>). Egresses; opt-in.</summary>
+    /// <summary>
+    /// Key for the Cisco AI Defense <see cref="McpAnalyzer.Api"/> analyzer. Egresses; opt-in.
+    /// Passed to the scanner through the <c>MCP_SCANNER_API_KEY</c> environment
+    /// variable, never on the command line, so it stays out of the OS process table.
+    /// </summary>
     public Secret? ApiKey { get; set; }
 
     /// <summary>Working directory for the scanner process.</summary>
     public string? WorkingDirectory { get; set; }
 
-    /// <summary>Extra environment variables for the scanner process.</summary>
+    /// <summary>
+    /// Extra environment variables for the scanner process. <see cref="ApiKey"/> and
+    /// <see cref="LlmApiKey"/>, when set, win over an entry here for
+    /// <see cref="ApiKeyEnvironmentVariable"/> / <see cref="LlmApiKeyEnvironmentVariable"/>.
+    /// Values here are not redacted; put keys in the typed <see cref="Secret"/> properties.
+    /// </summary>
     public Dictionary<string, string> EnvironmentVariables { get; } = [];
+
+    /// <summary>The environment variable mcp-scanner reads the Cisco AI Defense key from.</summary>
+    public const string ApiKeyEnvironmentVariable = "MCP_SCANNER_API_KEY";
+
+    /// <summary>The environment variable mcp-scanner reads the LLM provider key from.</summary>
+    public const string LlmApiKeyEnvironmentVariable = "MCP_SCANNER_LLM_API_KEY";
+
+    /// <summary>The environment variable mcp-scanner reads the LLM analyzer's base URL from.</summary>
+    public const string LlmBaseUrlEnvironmentVariable = "MCP_SCANNER_LLM_BASE_URL";
 
     /// <summary>The subcommand verb (e.g. "remote", "static") and its mode-specific arguments.</summary>
     protected abstract IEnumerable<string> BuildSubcommandArguments();
@@ -72,8 +106,10 @@ public abstract class McpScanSettingsBase
     /// </summary>
     internal CommandPlan BuildPlan(string? resolvedRulesPath, string outputFile)
     {
+        // mcp-scanner defines these options on its top-level parser, so they must come
+        // BEFORE the subcommand: after it, argparse rejects them as unrecognized and the
+        // scanner exits 2 (#9). The subcommand and its own arguments go last.
         var args = new List<string>();
-        args.AddRange(BuildSubcommandArguments());
 
         if (Analyzers.Count > 0)
         {
@@ -93,37 +129,45 @@ public abstract class McpScanSettingsBase
             args.Add(resolvedRulesPath);
         }
 
-        if (!string.IsNullOrEmpty(LlmEndpointUrl))
+        if (!string.IsNullOrEmpty(ApiEndpointUrl))
         {
             args.Add("--endpoint-url");
-            args.Add(LlmEndpointUrl);
+            args.Add(ApiEndpointUrl);
         }
 
-        if (LlmApiKey is not null)
-        {
-            args.Add("--llm-api-key");
-            args.Add(LlmApiKey.Reveal());
-        }
+        // Keys go through the environment, not argv (#6): argv is readable by every
+        // process on the machine. mcp-scanner's --api-key / --llm-api-key flags only
+        // copy into these same variables, which its config builder then reads. The
+        // values stay in Secrets, so the runner's env echo is redacted too.
+        var environment = new Dictionary<string, string>(EnvironmentVariables);
+        if (LlmApiKey is not null) environment[LlmApiKeyEnvironmentVariable] = LlmApiKey.Reveal();
+        if (ApiKey is not null) environment[ApiKeyEnvironmentVariable] = ApiKey.Reveal();
 
-        if (ApiKey is not null)
-        {
-            args.Add("--api-key");
-            args.Add(ApiKey.Reveal());
-        }
+        // The LLM base URL has no flag; --endpoint-url is the Cisco AI Defense endpoint (#8).
+        if (!string.IsNullOrEmpty(LlmEndpointUrl)) environment[LlmBaseUrlEnvironmentVariable] = LlmEndpointUrl;
 
+        // Raw JSON, because some modes (static) never write --output and print the
+        // results to stdout instead, which McpScanSource falls back to reading.
+        args.Add("--format");
+        args.Add("raw");
         args.Add("--output");
         args.Add(outputFile);
 
+        args.AddRange(BuildSubcommandArguments());
+
         // Any analyzer that reaches a model or vendor service makes this a
-        // side-effectful (egressing) command; the offline default stays Safe.
-        var egresses = Analyzers.Any(a => !a.IsOffline()) || ApiKey is not null || LlmApiKey is not null;
+        // side-effectful (egressing) command; the offline default stays Safe. An
+        // empty list omits --analyzers, and the scanner's own default (api,yara,llm)
+        // egresses.
+        var egresses = Analyzers.Count == 0
+            || Analyzers.Any(a => !a.IsOffline()) || ApiKey is not null || LlmApiKey is not null;
 
         return new CommandPlan
         {
             Executable = Executable,
             Arguments = args,
             WorkingDirectory = WorkingDirectory,
-            Environment = new Dictionary<string, string>(EnvironmentVariables),
+            Environment = environment,
             Secrets = Secrets().ToList(),
             RequiredCapability = egresses ? CapabilityTier.SideEffectful : CapabilityTier.Safe,
         };
@@ -136,11 +180,69 @@ public sealed class McpRemoteScanSettings : McpScanSettingsBase
     /// <summary>The MCP server URL (<c>--server-url</c>). Required.</summary>
     public string ServerUrl { get; set; } = "";
 
-    /// <summary>Bearer token for the server (<c>--bearer-token</c>), typed for redaction.</summary>
+    private readonly List<KeyValuePair<string, Secret>> _secretHeaders = [];
+
+    /// <summary>
+    /// Bearer token for the server (<c>--bearer-token</c>), typed so Tamp's logs and
+    /// dry-run output redact it.
+    /// </summary>
+    /// <remarks>
+    /// <b>This value is on the scanner's command line.</b> mcp-scanner has no
+    /// environment variable or stdin form for it, so while the scan runs any process
+    /// on the machine that can read the process table (<c>ps</c>,
+    /// <c>/proc/&lt;pid&gt;/cmdline</c>, Task Manager) can read the token. Use a
+    /// short-lived, narrowly scoped token minted for the scan, especially on a
+    /// shared CI runner. The same applies to <see cref="AddHeader(string, Secret)"/>.
+    /// </remarks>
     public Secret? BearerToken { get; set; }
 
-    /// <summary>Extra request headers (<c>--header</c>, repeated), each "Name: value".</summary>
+    /// <summary>
+    /// Extra request headers (<c>--header</c>, repeated), each "Name: value". These are
+    /// plain strings and are <b>not</b> redacted anywhere: use them only for
+    /// non-sensitive values. For a credential, use <see cref="AddHeader(string, Secret)"/>.
+    /// </summary>
     public List<string> Headers { get; } = [];
+
+    /// <summary>
+    /// Headers whose value is a <see cref="Secret"/>, added through
+    /// <see cref="AddHeader(string, Secret)"/>. Each value is registered for redaction.
+    /// </summary>
+    public IReadOnlyList<KeyValuePair<string, Secret>> SecretHeaders => _secretHeaders;
+
+    /// <summary>Add a non-sensitive request header. Same as adding <c>"name: value"</c> to <see cref="Headers"/>.</summary>
+    /// <returns>This instance, for chaining.</returns>
+    public McpRemoteScanSettings AddHeader(string name, string value)
+    {
+        ValidateHeaderName(name);
+        if (value is null) throw new ArgumentNullException(nameof(value));
+        Headers.Add($"{name}: {value}");
+        return this;
+    }
+
+    /// <summary>
+    /// Add a request header whose value is a credential (<c>Authorization</c>,
+    /// <c>X-API-Key</c>, …). The value is registered in the plan's secrets, so Tamp's
+    /// logs and dry-run output redact it.
+    /// </summary>
+    /// <remarks>
+    /// Like <see cref="BearerToken"/>, the header still reaches mcp-scanner as a
+    /// <c>--header</c> argument (it has no other way to take one), so it is visible in
+    /// the OS process table while the scan runs. Prefer a short-lived token.
+    /// </remarks>
+    /// <returns>This instance, for chaining.</returns>
+    public McpRemoteScanSettings AddHeader(string name, Secret value)
+    {
+        ValidateHeaderName(name);
+        if (value is null) throw new ArgumentNullException(nameof(value));
+        _secretHeaders.Add(new KeyValuePair<string, Secret>(name, value));
+        return this;
+    }
+
+    private static void ValidateHeaderName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Header name must be non-empty.", nameof(name));
+        if (name.Contains(':')) throw new ArgumentException($"Header name '{name}' must not contain ':'.", nameof(name));
+    }
 
     /// <inheritdoc/>
     public override string ScanTarget => ServerUrl;
@@ -149,6 +251,7 @@ public sealed class McpRemoteScanSettings : McpScanSettingsBase
     {
         foreach (var s in base.Secrets()) yield return s;
         if (BearerToken is not null) yield return BearerToken;
+        foreach (var h in _secretHeaders) yield return h.Value;
     }
 
     protected override IEnumerable<string> BuildSubcommandArguments()
@@ -166,6 +269,11 @@ public sealed class McpRemoteScanSettings : McpScanSettingsBase
         {
             yield return "--header";
             yield return h;
+        }
+        foreach (var h in _secretHeaders)
+        {
+            yield return "--header";
+            yield return $"{h.Key}: {h.Value.Reveal()}";
         }
     }
 }

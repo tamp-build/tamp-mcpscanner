@@ -18,8 +18,8 @@ public class McpScanSourceTests
 
         Assert.Equal(2, log.Runs[0].Results!.Count);
 
-        var args = fake.LastPlan!.Arguments;
-        Assert.Equal("remote", args[0]);
+        var args = fake.LastPlan!.Arguments.ToList();
+        Assert.Contains("remote", args);
         Assert.Contains("--server-url", args);
         Assert.Contains("https://mcp.example.com/mcp", args);
         Assert.Contains("--analyzers", args);
