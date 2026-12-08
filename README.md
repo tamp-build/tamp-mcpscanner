@@ -76,6 +76,39 @@ s.LlmEndpointUrl = "http://localhost:11434";   // point the LLM analyzer at loca
 Enabling any analyzer that reaches a model or vendor service marks the command
 `SideEffectful`; the offline default stays `Safe`.
 
+## Credentials
+
+Every credential setting is a typed `Secret`, registered for redaction, so Tamp's
+logs and dry-run output never show its value. How each one reaches the scanner
+differs, because `mcp-scanner` only accepts some of them outside the command line:
+
+| Setting | Reaches mcp-scanner as | In the OS process table? |
+|---|---|---|
+| `ApiKey` | `MCP_SCANNER_API_KEY` environment variable | no |
+| `LlmApiKey` | `MCP_SCANNER_LLM_API_KEY` environment variable | no |
+| `BearerToken` | `--bearer-token` argument | **yes**, while the scan runs |
+| `AddHeader(name, Secret)` | `--header "name: value"` argument | **yes**, while the scan runs |
+| `Headers` / `AddHeader(name, string)` | `--header` argument | yes, and **not redacted** anywhere |
+
+Command-line arguments are readable by any process on the machine (`ps`,
+`/proc/<pid>/cmdline`, Task Manager), which matters on a shared CI runner.
+`mcp-scanner` has no environment or stdin form for a bearer token or a header,
+so for those two **use a short-lived, narrowly scoped token** minted for the scan.
+
+```csharp
+var source = McpScanner.ScanRemote(s =>
+{
+    s.ServerUrl = "https://localhost:5000/mcp";
+    s.AddHeader("Authorization", new Secret("ingress", $"Bearer {ingressToken}"))
+     .AddHeader("X-Tenant", "acme");                 // plain string: non-sensitive values only
+});
+```
+
+Keep credentials out of `EnvironmentVariables` and the plain `Headers` list: those
+values are passed as given and never redacted. If `EnvironmentVariables` also sets
+`MCP_SCANNER_API_KEY` or `MCP_SCANNER_LLM_API_KEY`, the typed `ApiKey` /
+`LlmApiKey` wins.
+
 ## False positives — important
 
 MCP pattern detectors are noisy (a 2026 audit measured **~78% false positives**
